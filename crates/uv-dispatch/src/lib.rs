@@ -128,6 +128,10 @@ impl<'a> BuildDispatch<'a> {
         concurrency: Concurrency,
         preview: Preview,
     ) -> Self {
+        // Merge index-level exclude-newer exemptions into the ExcludeNewer configuration.
+        let exclude_newer = exclude_newer
+            .with_exempted_indexes(index_locations.exclude_newer_exempt_indexes());
+
         Self {
             client,
             cache,

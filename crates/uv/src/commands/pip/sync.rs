@@ -94,6 +94,10 @@ pub(crate) async fn pip_sync(
     printer: Printer,
     preview: Preview,
 ) -> Result<ExitStatus> {
+    // Merge index-level exclude-newer exemptions.
+    let exclude_newer =
+        exclude_newer.with_exempted_indexes(index_locations.exclude_newer_exempt_indexes());
+
     let client_builder = client_builder.clone().keyring(keyring_provider);
 
     // Initialize a few defaults.

@@ -127,7 +127,8 @@ impl VersionMap {
                 allowed_yanks: allowed_yanks.clone(),
                 hasher: hasher.clone(),
                 requires_python: requires_python.clone(),
-                exclude_newer: exclude_newer.and_then(|en| en.exclude_newer_package(package_name)),
+                exclude_newer: exclude_newer
+                    .and_then(|en| en.exclude_newer_for(package_name, index)),
             }),
         }
     }

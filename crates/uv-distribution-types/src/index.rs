@@ -229,6 +229,22 @@ pub struct Index {
     /// ```
     #[serde(default)]
     pub cache_control: Option<IndexCacheControl>,
+    /// Exempt this index from the global `exclude-newer` setting.
+    ///
+    /// When set to `false`, packages from this index will not be filtered by the global
+    /// `exclude-newer` timestamp, allowing all versions regardless of upload date.
+    ///
+    /// This is useful for private or internal indexes where upload timestamps may not
+    /// be available or where you always want the latest versions.
+    ///
+    /// ```toml
+    /// [[tool.uv.index]]
+    /// name = "my-internal-index"
+    /// url = "https://internal.example.com/simple"
+    /// exclude-newer = false
+    /// ```
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_newer: Option<bool>,
 }
 
 impl PartialEq for Index {
@@ -244,6 +260,7 @@ impl PartialEq for Index {
             authenticate,
             ignore_error_codes,
             cache_control,
+            exclude_newer,
         } = self;
         *url == other.url
             && *name == other.name
@@ -254,6 +271,7 @@ impl PartialEq for Index {
             && *authenticate == other.authenticate
             && *ignore_error_codes == other.ignore_error_codes
             && *cache_control == other.cache_control
+            && *exclude_newer == other.exclude_newer
     }
 }
 
@@ -278,6 +296,7 @@ impl Ord for Index {
             authenticate,
             ignore_error_codes,
             cache_control,
+            exclude_newer,
         } = self;
         url.cmp(&other.url)
             .then_with(|| name.cmp(&other.name))
@@ -288,6 +307,7 @@ impl Ord for Index {
             .then_with(|| authenticate.cmp(&other.authenticate))
             .then_with(|| ignore_error_codes.cmp(&other.ignore_error_codes))
             .then_with(|| cache_control.cmp(&other.cache_control))
+            .then_with(|| exclude_newer.cmp(&other.exclude_newer))
     }
 }
 
@@ -304,6 +324,7 @@ impl std::hash::Hash for Index {
             authenticate,
             ignore_error_codes,
             cache_control,
+            exclude_newer,
         } = self;
         url.hash(state);
         name.hash(state);
@@ -314,6 +335,7 @@ impl std::hash::Hash for Index {
         authenticate.hash(state);
         ignore_error_codes.hash(state);
         cache_control.hash(state);
+        exclude_newer.hash(state);
     }
 }
 
@@ -354,6 +376,7 @@ impl Index {
             authenticate: AuthPolicy::default(),
             ignore_error_codes: None,
             cache_control: None,
+            exclude_newer: None,
         }
     }
 
@@ -370,6 +393,7 @@ impl Index {
             authenticate: AuthPolicy::default(),
             ignore_error_codes: None,
             cache_control: None,
+            exclude_newer: None,
         }
     }
 
@@ -386,6 +410,7 @@ impl Index {
             authenticate: AuthPolicy::default(),
             ignore_error_codes: None,
             cache_control: None,
+            exclude_newer: None,
         }
     }
 
@@ -471,6 +496,11 @@ impl Index {
             .or_else(|| IndexCacheControl::artifact_cache_control(self.url.url()))
     }
 
+    /// Returns `true` if this index is exempt from the global `exclude-newer` setting.
+    pub fn is_exclude_newer_exempt(&self) -> bool {
+        self.exclude_newer == Some(false)
+    }
+
     /// Return the cache control header for API requests to this index, if any.
     pub fn simple_api_cache_control(&self) -> Option<HeaderValue> {
         self.cache_control
@@ -493,6 +523,7 @@ impl From<IndexUrl> for Index {
             authenticate: AuthPolicy::default(),
             ignore_error_codes: None,
             cache_control: None,
+            exclude_newer: None,
         }
     }
 }
@@ -517,6 +548,7 @@ impl FromStr for Index {
                     authenticate: AuthPolicy::default(),
                     ignore_error_codes: None,
                     cache_control: None,
+                    exclude_newer: None,
                 });
             }
         }
@@ -534,6 +566,7 @@ impl FromStr for Index {
             authenticate: AuthPolicy::default(),
             ignore_error_codes: None,
             cache_control: None,
+            exclude_newer: None,
         })
     }
 }
@@ -638,6 +671,8 @@ struct IndexWire {
     ignore_error_codes: Option<Vec<SerializableStatusCode>>,
     #[serde(default)]
     cache_control: Option<IndexCacheControl>,
+    #[serde(default)]
+    exclude_newer: Option<bool>,
 }
 
 impl<'de> Deserialize<'de> for Index {
@@ -654,6 +689,13 @@ impl<'de> Deserialize<'de> for Index {
             )));
         }
 
+        if wire.exclude_newer == Some(true) {
+            return Err(serde::de::Error::custom(
+                "`exclude-newer = true` is not valid; omit the setting to inherit the global \
+                 `exclude-newer`, or set to `false` to exempt this index",
+            ));
+        }
+
         Ok(Self {
             name: wire.name,
             url: wire.url,
@@ -665,6 +707,7 @@ impl<'de> Deserialize<'de> for Index {
             authenticate: wire.authenticate,
             ignore_error_codes: wire.ignore_error_codes,
             cache_control: wire.cache_control,
+            exclude_newer: wire.exclude_newer,
         })
     }
 }
@@ -768,6 +811,46 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("`cache-control.files` must be a valid HTTP header value")
+        );
+    }
+
+    #[test]
+    fn test_index_exclude_newer_false() {
+        let toml_str = r#"
+            name = "internal"
+            url = "https://internal.example.com/simple"
+            exclude-newer = false
+        "#;
+
+        let index: Index = toml::from_str(toml_str).unwrap();
+        assert_eq!(index.exclude_newer, Some(false));
+        assert!(index.is_exclude_newer_exempt());
+    }
+
+    #[test]
+    fn test_index_exclude_newer_omitted() {
+        let toml_str = r#"
+            name = "normal"
+            url = "https://pypi.org/simple"
+        "#;
+
+        let index: Index = toml::from_str(toml_str).unwrap();
+        assert_eq!(index.exclude_newer, None);
+        assert!(!index.is_exclude_newer_exempt());
+    }
+
+    #[test]
+    fn test_index_exclude_newer_true_rejected() {
+        let toml_str = r#"
+            name = "bad"
+            url = "https://pypi.org/simple"
+            exclude-newer = true
+        "#;
+
+        let err = toml::from_str::<Index>(toml_str).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("`exclude-newer = true` is not valid")
         );
     }
 }

@@ -5,9 +5,10 @@ use std::{
 };
 
 use jiff::{Span, Timestamp, ToSpan, Unit, tz::TimeZone};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
+use uv_distribution_types::IndexUrl;
 use uv_normalize::PackageName;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -731,6 +732,10 @@ pub struct ExcludeNewer {
     /// Per-package timestamps that override the global timestamp.
     #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
     pub package: ExcludeNewerPackage,
+    /// Indexes that are exempt from the global exclude-newer setting.
+    #[serde(default, skip_serializing_if = "FxHashSet::is_empty")]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    pub exempted_indexes: FxHashSet<IndexUrl>,
 }
 
 impl ExcludeNewer {
@@ -739,12 +744,17 @@ impl ExcludeNewer {
         Self {
             global: Some(global),
             package: ExcludeNewerPackage::default(),
+            exempted_indexes: FxHashSet::default(),
         }
     }
 
     /// Create a new exclude newer configuration.
     pub fn new(global: Option<ExcludeNewerValue>, package: ExcludeNewerPackage) -> Self {
-        Self { global, package }
+        Self {
+            global,
+            package,
+            exempted_indexes: FxHashSet::default(),
+        }
     }
 
     /// Create from CLI arguments.
@@ -754,7 +764,18 @@ impl ExcludeNewer {
     ) -> Self {
         let package: ExcludeNewerPackage = package.into_iter().collect();
 
-        Self { global, package }
+        Self {
+            global,
+            package,
+            exempted_indexes: FxHashSet::default(),
+        }
+    }
+
+    /// Add a set of indexes that are exempt from the global `exclude-newer` setting.
+    #[must_use]
+    pub fn with_exempted_indexes(mut self, indexes: Vec<IndexUrl>) -> Self {
+        self.exempted_indexes.extend(indexes);
+        self
     }
 
     /// Returns the exclude-newer value for a specific package, returning `Some(value)` if the
@@ -767,6 +788,34 @@ impl ExcludeNewer {
             Some(PackageExcludeNewer::Disabled) => None,
             None => self.global.clone(),
         }
+    }
+
+    /// Returns the exclude-newer value for a specific package from a specific index.
+    ///
+    /// Resolution priority:
+    /// 1. Package-level override (most specific)
+    /// 2. Index-level exemption (if the index is exempt, returns `None`)
+    /// 3. Global fallback
+    pub fn exclude_newer_for(
+        &self,
+        package_name: &PackageName,
+        index: &IndexUrl,
+    ) -> Option<ExcludeNewerValue> {
+        // Package-level override takes priority.
+        if let Some(package_setting) = self.package.get(package_name) {
+            return match package_setting {
+                PackageExcludeNewer::Enabled(timestamp) => Some(timestamp.as_ref().clone()),
+                PackageExcludeNewer::Disabled => None,
+            };
+        }
+
+        // Index-level exemption.
+        if self.exempted_indexes.contains(index) {
+            return None;
+        }
+
+        // Global fallback.
+        self.global.clone()
     }
 
     /// Returns true if this has any configuration (global or per-package).
@@ -831,5 +880,104 @@ impl schemars::JsonSchema for ExcludeNewerValue {
             "type": "string",
             "description": "Exclude distributions uploaded after the given timestamp.\n\nAccepts both RFC 3339 timestamps (e.g., `2006-12-02T02:07:43Z`) and local dates in the same format (e.g., `2006-12-02`), as well as relative durations (e.g., `1 week`, `30 days`, `6 months`). Relative durations are resolved to a timestamp at lock time.",
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn make_timestamp(s: &str) -> ExcludeNewerValue {
+        ExcludeNewerValue::from_str(s).unwrap()
+    }
+
+    fn make_index_url(s: &str) -> IndexUrl {
+        IndexUrl::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn test_exclude_newer_for_with_exempted_index() {
+        let global_ts = make_timestamp("2024-01-01T00:00:00Z");
+        let index_pypi = make_index_url("https://pypi.org/simple");
+        let index_internal = make_index_url("https://internal.example.com/simple");
+        let package = PackageName::from_str("requests").unwrap();
+
+        let exclude_newer = ExcludeNewer::global(global_ts.clone())
+            .with_exempted_indexes(vec![index_internal.clone()]);
+
+        // Non-exempted index should use global.
+        let result = exclude_newer.exclude_newer_for(&package, &index_pypi);
+        assert!(result.is_some());
+        assert_eq!(result.unwrap().timestamp(), global_ts.timestamp());
+
+        // Exempted index should return None (no filtering).
+        let result = exclude_newer.exclude_newer_for(&package, &index_internal);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_package_override_takes_priority_over_index_exemption() {
+        let global_ts = make_timestamp("2024-01-01T00:00:00Z");
+        let package_ts = make_timestamp("2023-06-01T00:00:00Z");
+        let index_internal = make_index_url("https://internal.example.com/simple");
+        let package = PackageName::from_str("requests").unwrap();
+
+        let mut package_overrides = ExcludeNewerPackage::default();
+        package_overrides.insert(
+            package.clone(),
+            PackageExcludeNewer::Enabled(Box::new(package_ts.clone())),
+        );
+
+        let exclude_newer = ExcludeNewer::new(Some(global_ts), package_overrides)
+            .with_exempted_indexes(vec![index_internal.clone()]);
+
+        // Even though the index is exempted, the package-level override should win.
+        let result = exclude_newer.exclude_newer_for(&package, &index_internal);
+        assert!(result.is_some());
+        assert_eq!(result.unwrap().timestamp(), package_ts.timestamp());
+    }
+
+    #[test]
+    fn test_package_disabled_takes_priority_over_index() {
+        let global_ts = make_timestamp("2024-01-01T00:00:00Z");
+        let index_pypi = make_index_url("https://pypi.org/simple");
+        let package = PackageName::from_str("requests").unwrap();
+
+        let mut package_overrides = ExcludeNewerPackage::default();
+        package_overrides.insert(package.clone(), PackageExcludeNewer::Disabled);
+
+        let exclude_newer = ExcludeNewer::new(Some(global_ts), package_overrides);
+
+        // Package is disabled, so even a non-exempted index should return None.
+        let result = exclude_newer.exclude_newer_for(&package, &index_pypi);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_no_global_no_index_exemption() {
+        let index_pypi = make_index_url("https://pypi.org/simple");
+        let package = PackageName::from_str("requests").unwrap();
+
+        let exclude_newer = ExcludeNewer::default();
+
+        // No global, no exemption: returns None.
+        let result = exclude_newer.exclude_newer_for(&package, &index_pypi);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_with_exempted_indexes_is_additive() {
+        let global_ts = make_timestamp("2024-01-01T00:00:00Z");
+        let index_a = make_index_url("https://a.example.com/simple");
+        let index_b = make_index_url("https://b.example.com/simple");
+        let package = PackageName::from_str("requests").unwrap();
+
+        let exclude_newer = ExcludeNewer::global(global_ts)
+            .with_exempted_indexes(vec![index_a.clone()])
+            .with_exempted_indexes(vec![index_b.clone()]);
+
+        assert!(exclude_newer.exclude_newer_for(&package, &index_a).is_none());
+        assert!(exclude_newer.exclude_newer_for(&package, &index_b).is_none());
     }
 }

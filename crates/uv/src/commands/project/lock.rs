@@ -490,6 +490,12 @@ async fn do_lock(
         torch_backend: _,
     } = settings;
 
+    // Merge index-level exclude-newer exemptions.
+    let exclude_newer =
+        exclude_newer
+            .clone()
+            .with_exempted_indexes(index_locations.exclude_newer_exempt_indexes());
+
     // Collect the requirements, etc.
     let members = target.members();
     let packages = target.packages();

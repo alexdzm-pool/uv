@@ -107,6 +107,10 @@ pub(crate) async fn pip_install(
 ) -> anyhow::Result<ExitStatus> {
     let start = std::time::Instant::now();
 
+    // Merge index-level exclude-newer exemptions.
+    let exclude_newer =
+        exclude_newer.with_exempted_indexes(index_locations.exclude_newer_exempt_indexes());
+
     let client_builder = client_builder.clone().keyring(keyring_provider);
 
     // Read all requirements from the provided sources.

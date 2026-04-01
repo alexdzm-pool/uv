@@ -458,6 +458,25 @@ impl<'a> IndexLocations {
         }
         None
     }
+
+    /// Returns `true` if the given index is exempt from the global `exclude-newer` setting.
+    pub fn is_exclude_newer_exempt(&self, url: &IndexUrl) -> bool {
+        for index in &self.indexes {
+            if is_same_index(index.url(), url) {
+                return index.is_exclude_newer_exempt();
+            }
+        }
+        false
+    }
+
+    /// Return the URLs of all indexes that are exempt from the global `exclude-newer` setting.
+    pub fn exclude_newer_exempt_indexes(&self) -> Vec<IndexUrl> {
+        self.indexes
+            .iter()
+            .filter(|index| index.is_exclude_newer_exempt())
+            .map(|index| index.url().clone())
+            .collect()
+    }
 }
 
 impl From<&IndexLocations> for uv_auth::Indexes {
@@ -754,6 +773,7 @@ mod tests {
                 publish_url: None,
                 authenticate: uv_auth::AuthPolicy::default(),
                 ignore_error_codes: None,
+                exclude_newer: None,
             },
             Index {
                 name: Some(IndexName::from_str("index2").unwrap()),
@@ -766,6 +786,7 @@ mod tests {
                 publish_url: None,
                 authenticate: uv_auth::AuthPolicy::default(),
                 ignore_error_codes: None,
+                exclude_newer: None,
             },
         ];
 
@@ -804,6 +825,7 @@ mod tests {
             publish_url: None,
             authenticate: uv_auth::AuthPolicy::default(),
             ignore_error_codes: None,
+            exclude_newer: None,
         }];
 
         let index_urls = IndexUrls::from_indexes(indexes.clone());
@@ -850,6 +872,7 @@ mod tests {
             publish_url: None,
             authenticate: uv_auth::AuthPolicy::default(),
             ignore_error_codes: None,
+            exclude_newer: None,
         }];
 
         let index_urls = IndexUrls::from_indexes(indexes.clone());
@@ -892,6 +915,7 @@ mod tests {
             publish_url: None,
             authenticate: uv_auth::AuthPolicy::default(),
             ignore_error_codes: None,
+            exclude_newer: None,
         }];
 
         let index_urls = IndexUrls::from_indexes(indexes.clone());

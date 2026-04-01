@@ -124,6 +124,10 @@ pub(crate) async fn pip_compile(
     printer: Printer,
     preview: Preview,
 ) -> Result<ExitStatus> {
+    // Merge index-level exclude-newer exemptions.
+    let exclude_newer =
+        exclude_newer.with_exempted_indexes(index_locations.exclude_newer_exempt_indexes());
+
     // If the user provides a `pyproject.toml` or other TOML file as the output file, raise an
     // error.
     if output_file

@@ -2354,6 +2354,7 @@ impl From<ExcludeNewerWire> for ExcludeNewer {
                 .exclude_newer
                 .map(|timestamp| ExcludeNewerValue::new(timestamp, wire.exclude_newer_span)),
             package: wire.exclude_newer_package,
+            exempted_indexes: FxHashSet::default(),
         }
     }
 }

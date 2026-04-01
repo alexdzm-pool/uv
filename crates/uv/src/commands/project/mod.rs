@@ -2027,6 +2027,12 @@ pub(crate) async fn resolve_environment(
         torch_backend,
     } = settings;
 
+    // Merge index-level exclude-newer exemptions.
+    let exclude_newer =
+        exclude_newer
+            .clone()
+            .with_exempted_indexes(index_locations.exclude_newer_exempt_indexes());
+
     // Respect all requirements from the provided sources.
     let RequirementsSpecification {
         project,
@@ -2404,6 +2410,12 @@ pub(crate) async fn update_environment(
         compile_bytecode,
         reinstall,
     } = settings;
+
+    // Merge index-level exclude-newer exemptions.
+    let exclude_newer =
+        exclude_newer
+            .clone()
+            .with_exempted_indexes(index_locations.exclude_newer_exempt_indexes());
 
     let client_builder = client_builder.clone().keyring(*keyring_provider);
 
